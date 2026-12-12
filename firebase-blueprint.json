@@ -1,0 +1,339 @@
+{
+  "entities": {
+    "Cabinet": {
+      "title": "Cabinet",
+      "description": "Espace de planning partagé pour le cabinet infirmier (4 permanents et 2 remplaçants).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Nom du cabinet infirmier"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID du propriétaire du cabinet"
+        },
+        "baseYear": {
+          "type": "integer",
+          "description": "Année active du planning (ex. 2027)"
+        },
+        "cycleAnchorDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date de référence YYYY-MM-DD pour le calcul du roulement de 28 jours"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de création"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de dernière mise à jour"
+        }
+      },
+      "required": ["name", "ownerId", "baseYear", "cycleAnchorDate", "createdAt", "updatedAt"]
+    },
+    "CabinetMember": {
+      "title": "CabinetMember",
+      "description": "Membre autorisé à consulter et modifier le planning du cabinet.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID Firebase de l'utilisateur"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nom affiché du membre"
+        },
+        "memberRole": {
+          "type": "string",
+          "enum": ["owner", "nurse"],
+          "description": "Rôle d'accès dans le cabinet"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "memberRole", "createdAt"]
+    },
+    "NurseProfile": {
+      "title": "NurseProfile",
+      "description": "Profil opérationnel d'un infirmier ou d'une infirmière (sans PII).",
+      "type": "object",
+      "properties": {
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Prénom ou nom affiché sur le planning"
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Nom de famille optionnel"
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4,
+          "description": "Initiales affichées dans les cellules du planning"
+        },
+        "contractType": {
+          "type": "string",
+          "enum": ["permanent", "remplacant"],
+          "description": "Statut permanent ou remplaçant"
+        },
+        "rotationSlot": {
+          "type": "integer",
+          "description": "Poste de roulement (1 à 4 pour les permanents, 0 pour les remplaçants)"
+        },
+        "avatarColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Couleur d'identification du profil"
+        },
+        "availabilityNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240,
+          "description": "Note de disponibilité ou préférences"
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Indique si le profil est actif dans le roulement"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "firstName",
+        "lastName",
+        "initials",
+        "contractType",
+        "rotationSlot",
+        "avatarColor",
+        "availabilityNote",
+        "isActive",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NursePrivateContact": {
+      "title": "NursePrivateContact",
+      "description": "Coordonnées privées (PII isolée) d'un infirmier.",
+      "type": "object",
+      "properties": {
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "Numéro de téléphone professionnel"
+        },
+        "contactEmail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Adresse email de contact"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["phone", "contactEmail", "updatedByUid", "updatedAt"]
+    },
+    "ReplacementRequest": {
+      "title": "ReplacementRequest",
+      "description": "Demande de remplacement déclarée par un infirmier et prise en charge par un remplaçant ou confrère.",
+      "type": "object",
+      "properties": {
+        "requesterNurseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifiant de l'infirmier demandant un remplacement"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date de début YYYY-MM-DD"
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date de fin YYYY-MM-DD"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Motif de la demande (Congé, Formation, Repos, etc.)"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "cancelled"],
+          "description": "Statut de la demande de remplacement"
+        },
+        "replacementNurseId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Identifiant du remplaçant qui prend le poste (vide si en attente)"
+        },
+        "replacementName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60,
+          "description": "Nom du remplaçant"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "requesterNurseId",
+        "requesterName",
+        "startDate",
+        "endDate",
+        "reason",
+        "status",
+        "replacementNurseId",
+        "replacementName",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DayOverride": {
+      "title": "DayOverride",
+      "description": "Modification directe d'affectation pour une infirmière et une date précise.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Date YYYY-MM-DD"
+        },
+        "nurseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sector": {
+          "type": "string",
+          "enum": ["garde", "marzy", "fourchambault", "renfort", "repos"],
+          "description": "Secteur affecté manuellement"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140,
+          "description": "Commentaire de modification"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["date", "nurseId", "sector", "note", "createdByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/cabinets/{cabinetId}": {
+      "schema": { "$ref": "#/entities/Cabinet" },
+      "description": "Document racine du cabinet infirmier et de ses paramètres de roulement."
+    },
+    "/cabinets/{cabinetId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/CabinetMember" },
+      "description": "Membres autorisés à accéder au planning du cabinet."
+    },
+    "/cabinets/{cabinetId}/nurses/{nurseId}": {
+      "schema": { "$ref": "#/entities/NurseProfile" },
+      "description": "Profils publics/opérationnels des 6 infirmières (4 permanents, 2 remplaçants)."
+    },
+    "/cabinets/{cabinetId}/nurses/{nurseId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/NursePrivateContact" },
+      "description": "Coordonnées privées isolées (téléphone et email) des infirmières."
+    },
+    "/cabinets/{cabinetId}/replacements/{requestId}": {
+      "schema": { "$ref": "#/entities/ReplacementRequest" },
+      "description": "Demandes de remplacement et prises de remplacement."
+    },
+    "/cabinets/{cabinetId}/overrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/DayOverride" },
+      "description": "Modifications directes de secteur par date et infirmière."
+    }
+  }
+}

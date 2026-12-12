@@ -1,0 +1,284 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Master Gate & Authorization ---
+    function isCabinetOwner(cabinetId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/cabinets/$(cabinetId)) &&
+        get(/databases/$(database)/documents/cabinets/$(cabinetId)).data.ownerId == request.auth.uid;
+    }
+
+    function isCabinetMember(cabinetId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/cabinets/$(cabinetId)/members/$(request.auth.uid));
+    }
+
+    function isCabinetAuthorized(cabinetId) {
+      return isCabinetOwner(cabinetId) || isCabinetMember(cabinetId);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidCabinet(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'baseYear', 'cycleAnchorDate', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'ownerId', 'baseYear', 'cycleAnchorDate', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        isValidId(data.ownerId) &&
+        data.baseYear is int && data.baseYear >= 2024 && data.baseYear <= 2035 &&
+        isValidDateStr(data.cycleAnchorDate) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'memberRole', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'memberRole', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.memberRole in ['owner', 'nurse'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNurse(data) {
+      return data.keys().hasAll([
+          'firstName', 'lastName', 'initials', 'contractType', 'rotationSlot',
+          'avatarColor', 'availabilityNote', 'isActive', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'firstName', 'lastName', 'initials', 'contractType', 'rotationSlot',
+          'avatarColor', 'availabilityNote', 'isActive', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60 &&
+        data.lastName is string && data.lastName.size() <= 60 &&
+        data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 4 &&
+        data.contractType in ['permanent', 'remplacant'] &&
+        data.rotationSlot is int && data.rotationSlot >= 0 && data.rotationSlot <= 4 &&
+        ((data.contractType == 'permanent' && data.rotationSlot >= 1 && data.rotationSlot <= 4) ||
+         (data.contractType == 'remplacant' && data.rotationSlot == 0)) &&
+        isValidHexColor(data.avatarColor) &&
+        data.availabilityNote is string && data.availabilityNote.size() <= 240 &&
+        data.isActive is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNursePrivate(data) {
+      return data.keys().hasAll(['phone', 'contactEmail', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['phone', 'contactEmail', 'updatedByUid', 'updatedAt']) &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.contactEmail is string && data.contactEmail.size() <= 120 &&
+        isValidId(data.updatedByUid) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReplacement(data) {
+      return data.keys().hasAll([
+          'requesterNurseId', 'requesterName', 'startDate', 'endDate', 'reason',
+          'status', 'replacementNurseId', 'replacementName', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'requesterNurseId', 'requesterName', 'startDate', 'endDate', 'reason',
+          'status', 'replacementNurseId', 'replacementName', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.requesterNurseId) &&
+        data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60 &&
+        isValidDateStr(data.startDate) &&
+        isValidDateStr(data.endDate) &&
+        data.endDate >= data.startDate &&
+        data.reason is string && data.reason.size() <= 160 &&
+        data.status in ['pending', 'accepted', 'cancelled'] &&
+        data.replacementNurseId is string && data.replacementNurseId.size() <= 128 &&
+        data.replacementName is string && data.replacementName.size() <= 60 &&
+        ((data.status == 'pending' && data.replacementNurseId == '' && data.replacementName == '') ||
+         (data.status == 'accepted' && isValidId(data.replacementNurseId) && data.replacementName.size() >= 1) ||
+         (data.status == 'cancelled')) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOverride(data) {
+      return data.keys().hasAll(['date', 'nurseId', 'sector', 'note', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['date', 'nurseId', 'sector', 'note', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidDateStr(data.date) &&
+        isValidId(data.nurseId) &&
+        data.sector in ['garde', 'marzy', 'fourchambault', 'renfort', 'repos'] &&
+        data.note is string && data.note.size() <= 140 &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /cabinets/{cabinetId} {
+      allow get: if isVerified() && isValidId(cabinetId) && (
+        cabinetId == 'cab_' + request.auth.uid ||
+        (resource != null && (
+          resource.data.ownerId == request.auth.uid ||
+          exists(/databases/$(database)/documents/cabinets/$(cabinetId)/members/$(request.auth.uid))
+        ))
+      );
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(cabinetId) &&
+        isValidCabinet(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(cabinetId) &&
+        isValidCabinet(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'baseYear', 'cycleAnchorDate', 'updatedAt']);
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isVerified() && isValidId(cabinetId) && isValidId(memberUid) && isCabinetAuthorized(cabinetId);
+        allow list: if isVerified() && isCabinetAuthorized(cabinetId);
+        allow create: if isVerified() && isValidId(cabinetId) && isValidId(memberUid) &&
+          isValidMember(incoming()) &&
+          incoming().createdAt == request.time &&
+          (
+            (memberUid == request.auth.uid &&
+             incoming().uid == request.auth.uid &&
+             incoming().memberRole == 'owner' &&
+             getAfter(/databases/$(database)/documents/cabinets/$(cabinetId)).data.ownerId == request.auth.uid) ||
+            (isCabinetOwner(cabinetId) && incoming().uid == memberUid)
+          );
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(cabinetId) && isValidId(memberUid) &&
+          isCabinetOwner(cabinetId) && memberUid != request.auth.uid;
+      }
+
+      match /nurses/{nurseId} {
+        allow get: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) && isCabinetAuthorized(cabinetId);
+        allow list: if isVerified() && isCabinetAuthorized(cabinetId);
+        allow create: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) &&
+          isValidNurse(incoming()) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isCabinetAuthorized(cabinetId);
+        allow update: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) &&
+          isValidNurse(incoming()) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isCabinetAuthorized(cabinetId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'firstName', 'lastName', 'initials', 'contractType', 'rotationSlot',
+            'avatarColor', 'availabilityNote', 'isActive', 'updatedAt'
+          ]);
+        allow delete: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) && isCabinetOwner(cabinetId);
+
+        match /private/{docId} {
+          allow get: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) && docId == 'contact' && isCabinetAuthorized(cabinetId);
+          allow list: if false;
+          allow create: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) && docId == 'contact' &&
+            isValidNursePrivate(incoming()) &&
+            incoming().updatedByUid == request.auth.uid &&
+            incoming().updatedAt == request.time &&
+            isCabinetAuthorized(cabinetId) &&
+            existsAfter(/databases/$(database)/documents/cabinets/$(cabinetId)/nurses/$(nurseId));
+          allow update: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) && docId == 'contact' &&
+            isValidNursePrivate(incoming()) &&
+            incoming().updatedByUid == request.auth.uid &&
+            incoming().updatedAt == request.time &&
+            isCabinetAuthorized(cabinetId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'contactEmail', 'updatedByUid', 'updatedAt']);
+          allow delete: if isVerified() && isValidId(cabinetId) && isValidId(nurseId) && docId == 'contact' && isCabinetOwner(cabinetId);
+        }
+      }
+
+      match /replacements/{requestId} {
+        allow get: if isVerified() && isValidId(cabinetId) && isValidId(requestId) && isCabinetAuthorized(cabinetId);
+        allow list: if isVerified() && isCabinetAuthorized(cabinetId);
+        allow create: if isVerified() && isValidId(cabinetId) && isValidId(requestId) &&
+          isValidReplacement(incoming()) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          incoming().status in ['pending', 'accepted'] &&
+          isCabinetAuthorized(cabinetId) &&
+          exists(/databases/$(database)/documents/cabinets/$(cabinetId)/nurses/$(incoming().requesterNurseId)) &&
+          (incoming().status == 'pending' ||
+           exists(/databases/$(database)/documents/cabinets/$(cabinetId)/nurses/$(incoming().replacementNurseId)));
+        allow update: if isVerified() && isValidId(cabinetId) && isValidId(requestId) &&
+          isValidReplacement(incoming()) &&
+          existing().status != 'cancelled' &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isCabinetAuthorized(cabinetId) &&
+          (
+            (incoming().status == 'accepted' &&
+             exists(/databases/$(database)/documents/cabinets/$(cabinetId)/nurses/$(incoming().replacementNurseId)) &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'replacementNurseId', 'replacementName', 'updatedAt'])) ||
+            (incoming().status == 'pending' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'replacementNurseId', 'replacementName', 'updatedAt'])) ||
+            (incoming().status == 'cancelled' &&
+             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['startDate', 'endDate', 'reason', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(cabinetId) && isValidId(requestId) && isCabinetAuthorized(cabinetId);
+      }
+
+      match /overrides/{overrideId} {
+        allow get: if isVerified() && isValidId(cabinetId) && isValidId(overrideId) && isCabinetAuthorized(cabinetId);
+        allow list: if isVerified() && isCabinetAuthorized(cabinetId);
+        allow create: if isVerified() && isValidId(cabinetId) && isValidId(overrideId) &&
+          isValidOverride(incoming()) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isCabinetAuthorized(cabinetId) &&
+          exists(/databases/$(database)/documents/cabinets/$(cabinetId)/nurses/$(incoming().nurseId));
+        allow update: if isVerified() && isValidId(cabinetId) && isValidId(overrideId) &&
+          isValidOverride(incoming()) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().date == existing().date &&
+          incoming().nurseId == existing().nurseId &&
+          isCabinetAuthorized(cabinetId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['sector', 'note', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(cabinetId) && isValidId(overrideId) && isCabinetAuthorized(cabinetId);
+      }
+    }
+  }
+}

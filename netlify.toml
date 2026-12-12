@@ -1,0 +1,33 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/access/status"
+  to = "/.netlify/functions/access?route=status"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/access/verify"
+  to = "/.netlify/functions/access?route=verify"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/access/session"
+  to = "/.netlify/functions/access?route=session"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/access/setup"
+  to = "/.netlify/functions/access?route=setup"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

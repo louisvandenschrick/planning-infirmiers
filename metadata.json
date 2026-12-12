@@ -1,0 +1,8 @@
+{
+  "name": "Tournée & Relève — Planning Infirmier",
+  "description": "Application de gestion du planning annuel et mensuel pour un cabinet de 6 infirmières (4 permanents et 2 remplaçants) avec roulement de 28 jours, demandes de remplacement en direct et export PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
