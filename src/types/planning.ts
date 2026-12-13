@@ -4,6 +4,8 @@ export type ContractType = 'permanent' | 'remplacant';
 
 export type ReplacementStatus = 'pending' | 'accepted' | 'cancelled';
 
+export type MemberRole = 'owner' | 'nurse' | 'reader';
+
 export interface Cabinet {
   id: string;
   name: string;
@@ -11,6 +13,35 @@ export interface Cabinet {
   baseYear: number;
   cycleAnchorDate: string;
 }
+
+export interface CabinetMember {
+  uid: string;
+  displayName: string;
+  memberRole: MemberRole;
+  linkedNurseId: string;
+  inviteId: string;
+}
+
+export interface CabinetInvite {
+  id: string;
+  cabinetId: string;
+  cabinetName: string;
+  email: string;
+  memberRole: 'nurse' | 'reader';
+  linkedNurseId: string;
+  status: 'pending' | 'accepted';
+  invitedByUid: string;
+}
+
+export interface CabinetSession {
+  cabinet: Cabinet;
+  memberRole: MemberRole;
+  linkedNurseId: string;
+}
+
+export type CabinetInitResult =
+  | { status: 'authorized'; session: CabinetSession }
+  | { status: 'unauthorized' };
 
 export interface NurseProfile {
   id: string;

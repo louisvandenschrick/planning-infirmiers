@@ -9,6 +9,7 @@ import {
   formatDateFR,
   formatShortDayLabel,
   FRENCH_MONTHS,
+  getDayRange,
   getDaysInMonth,
   resolveScheduleForDates,
   SECTOR_META,
@@ -73,10 +74,9 @@ export function exportGeneralPlanningPDF(params: {
   const marginX = 8;
   const nameColW = 30;
   const maxDays = 31;
-  const cellW = (pageWidth - marginX * 2 - nameColW) / maxDays; // ~8.09mm per day
+  const cellW = (pageWidth - marginX * 2 - nameColW) / maxDays;
   const rowH = 4.1;
 
-  // Build months blocks
   interface MonthBlock {
     label: string;
     dates: string[];
@@ -84,7 +84,7 @@ export function exportGeneralPlanningPDF(params: {
 
   const page1Blocks: MonthBlock[] = [];
   if (includePrevDecTail) {
-    const decTail = getDaysInMonth(year - 1, 11).slice(13); // 14-dec..31-dec
+    const decTail = getDaysInMonth(year - 1, 11).slice(13);
     page1Blocks.push({ label: `Décembre ${year - 1}`, dates: decTail });
   }
   for (let m = 0; m < 6; m++) {
@@ -132,7 +132,6 @@ export function exportGeneralPlanningPDF(params: {
     let y = 21;
 
     for (const block of blocks) {
-      // Header row 1: weekday + date
       doc.setFontSize(5.5);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(51, 65, 85);
@@ -159,7 +158,6 @@ export function exportGeneralPlanningPDF(params: {
 
       y += 5.8;
 
-      // Nurse rows
       for (const nurse of sortedNurses) {
         doc.setFont('helvetica', nurse.contractType === 'permanent' ? 'bold' : 'normal');
         doc.setFontSize(6.5);
@@ -183,7 +181,6 @@ export function exportGeneralPlanningPDF(params: {
           doc.setLineWidth(0.15);
           doc.rect(x, y, cellW, rowH, 'FD');
 
-          // Replacement or override text marker inside cell
           let cellNote = '';
           if (cell?.pendingReplacement) {
             cellNote = '?';
@@ -211,7 +208,7 @@ export function exportGeneralPlanningPDF(params: {
         y += rowH;
       }
 
-      y += 3.2; // spacing between month blocks
+      y += 3.2;
     }
   };
 
@@ -220,6 +217,235 @@ export function exportGeneralPlanningPDF(params: {
   renderPage(page2Blocks, 2, 2);
 
   doc.save(`Planning_General_${year}.pdf`);
+}
+
+/**
+ * Exports the General Planning PDF strictly scoped to a replacement period (startDate -> endDate).
+ * Designed for substitutes (and permanents) to print the cabinet's general schedule over their replacement dates.
+ */
+export function exportReplacementPeriodGeneralPDF(params: {
+  startDate: string;
+  endDate: string;
+  cabinetName: string;
+  nurses: NurseProfile[];
+  overrides: DayOverride[];
+  replacements: ReplacementRequest[];
+  cycleAnchorDate: string;
+  replacementRequest?: ReplacementRequest;
+}) {
+  const {
+    startDate,
+    endDate,
+    cabinetName,
+    nurses,
+    overrides,
+    replacements,
+    cycleAnchorDate,
+    replacementRequest,
+  } = params;
+
+  const dates = getDayRange(startDate, endDate);
+  if (dates.length === 0) return;
+
+  const sortedNurses = sortNursesForPlanning(nurses).filter((n) => n.isActive);
+  const schedule = resolveScheduleForDates(
+    dates,
+    sortedNurses,
+    overrides,
+    replacements,
+    cycleAnchorDate
+  );
+
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageWidth = 297;
+  const marginX = 10;
+  const nameColW = 34;
+
+  // Chunk into blocks of up to 31 days
+  const chunks: string[][] = [];
+  for (let i = 0; i < dates.length; i += 31) {
+    chunks.push(dates.slice(i, i + 31));
+  }
+
+  const blocksPerPage = 3;
+  const totalPages = Math.max(1, Math.ceil(chunks.length / blocksPerPage));
+
+  for (let p = 0; p < totalPages; p++) {
+    if (p > 0) doc.addPage('a4', 'landscape');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `Planning Général — Période du ${formatDateFR(startDate)} au ${formatDateFR(endDate)}`,
+      marginX,
+      11
+    );
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    const subtitle = replacementRequest
+      ? `${cabinetName} · Remplacement de ${replacementRequest.requesterName}${
+          replacementRequest.replacementName ? ` par ${replacementRequest.replacementName}` : ''
+        }${replacementRequest.reason ? ` (${replacementRequest.reason})` : ''} · ${dates.length} jour(s)`
+      : `${cabinetName} · Période sélectionnée : ${dates.length} jour(s)`;
+    doc.text(subtitle, marginX, 16.5);
+
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Page ${p + 1}/${totalPages} · Édité le ${new Date().toLocaleDateString('fr-FR')}`,
+      pageWidth - marginX,
+      11,
+      { align: 'right' }
+    );
+
+    drawLegend(doc, marginX, 23);
+
+    let y = 28;
+    const pageChunks = chunks.slice(p * blocksPerPage, (p + 1) * blocksPerPage);
+    const rowH = chunks.length === 1 ? 7.2 : 5.4;
+
+    for (const blockDates of pageChunks) {
+      const cols = Math.max(blockDates.length, 7);
+      const cellW = Math.min(18, (pageWidth - marginX * 2 - nameColW) / cols);
+
+      doc.setFontSize(6.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(51, 65, 85);
+      doc.text(
+        `Du ${formatDateFR(blockDates[0]).slice(4)} au ${formatDateFR(blockDates[blockDates.length - 1]).slice(4)}`,
+        marginX,
+        y + 4.8
+      );
+
+      for (let i = 0; i < blockDates.length; i++) {
+        const dateStr = blockDates[i];
+        const info = formatShortDayLabel(dateStr);
+        const x = marginX + nameColW + i * cellW;
+
+        if (info.isWeekend) {
+          doc.setFillColor(241, 245, 249);
+          doc.rect(x, y, cellW, 6.8, 'F');
+        }
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(5.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text(info.weekday, x + cellW / 2, y + 2.5, { align: 'center' });
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.5);
+        doc.text(info.dayMonth, x + cellW / 2, y + 5.5, { align: 'center' });
+      }
+
+      y += 6.8;
+
+      for (const nurse of sortedNurses) {
+        const isHighlighted =
+          replacementRequest &&
+          (nurse.id === replacementRequest.requesterNurseId ||
+            nurse.id === replacementRequest.replacementNurseId);
+
+        doc.setFont('helvetica', nurse.contractType === 'permanent' || isHighlighted ? 'bold' : 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(isHighlighted ? 2 : nurse.contractType === 'permanent' ? 15 : 80, isHighlighted ? 132 : 23, isHighlighted ? 199 : 42);
+        const label =
+          nurse.contractType === 'remplacant'
+            ? `${nurse.firstName} (Rempl.)`
+            : nurse.firstName;
+        doc.text(label.slice(0, 21), marginX, y + rowH - 1.8);
+
+        for (let i = 0; i < blockDates.length; i++) {
+          const dateStr = blockDates[i];
+          const x = marginX + nameColW + i * cellW;
+          const cell = schedule.get(dateStr)?.get(nurse.id);
+          const sector: SectorCode = cell?.sector ?? 'repos';
+          const meta = SECTOR_META[sector];
+          const [r, g, b] = hexToRgb(meta.bgHex);
+
+          doc.setFillColor(r, g, b);
+          doc.setDrawColor(70, 70, 70);
+          doc.setLineWidth(0.18);
+          doc.rect(x, y, cellW, rowH, 'FD');
+
+          let cellNote = sector === 'repos' ? '' : meta.codeChar;
+          if (cell?.pendingReplacement) {
+            cellNote = `${meta.codeChar}?`;
+          } else if (cell?.replacedByRequest) {
+            const repNurse = sortedNurses.find(
+              (n) => n.id === cell.replacedByRequest?.replacementNurseId
+            );
+            cellNote = repNurse ? `>${repNurse.initials}` : 'R';
+          } else if (cell?.replacingRequest) {
+            const reqNurse = sortedNurses.find(
+              (n) => n.id === cell.replacingRequest?.requesterNurseId
+            );
+            cellNote = reqNurse ? `${meta.codeChar}·${reqNurse.initials}` : `${meta.codeChar}*`;
+          }
+
+          if (cellNote) {
+            const [tr, tg, tb] = hexToRgb(meta.textHex);
+            doc.setTextColor(tr, tg, tb);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(chunks.length === 1 ? 6 : 5.2);
+            doc.text(cellNote, x + cellW / 2, y + rowH - 1.8, { align: 'center' });
+          }
+        }
+
+        y += rowH;
+      }
+
+      y += 5;
+    }
+
+    // On the last page, include a period summary table if space allows
+    if (p === totalPages - 1 && y + 8 + sortedNurses.length * 6 <= 198) {
+      y += 2;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      doc.text('Récapitulatif sur la période', marginX, y);
+      y += 4;
+
+      doc.setFillColor(241, 245, 249);
+      doc.rect(marginX, y, pageWidth - marginX * 2, 6, 'F');
+      doc.setFontSize(7.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text('Infirmière', marginX + 3, y + 4.2);
+      doc.text('Garde', marginX + 90, y + 4.2, { align: 'right' });
+      doc.text('Marzy', marginX + 125, y + 4.2, { align: 'right' });
+      doc.text('Fourchambault', marginX + 168, y + 4.2, { align: 'right' });
+      doc.text('Renfort', marginX + 205, y + 4.2, { align: 'right' });
+      doc.text('Repos', marginX + 240, y + 4.2, { align: 'right' });
+      doc.text('Total travaillé', marginX + 273, y + 4.2, { align: 'right' });
+      y += 6;
+
+      doc.setFont('helvetica', 'normal');
+      for (const nurse of sortedNurses) {
+        const s = summarizeNurseMonth(nurse.id, dates, schedule);
+        doc.setDrawColor(226, 232, 240);
+        doc.line(marginX, y + 5.5, pageWidth - marginX, y + 5.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(
+          `${nurse.firstName}${nurse.contractType === 'remplacant' ? ' (Rempl.)' : ''}`,
+          marginX + 3,
+          y + 4
+        );
+        doc.text(String(s.garde), marginX + 90, y + 4, { align: 'right' });
+        doc.text(String(s.marzy), marginX + 125, y + 4, { align: 'right' });
+        doc.text(String(s.fourchambault), marginX + 168, y + 4, { align: 'right' });
+        doc.text(String(s.renfort), marginX + 205, y + 4, { align: 'right' });
+        doc.text(String(s.repos), marginX + 240, y + 4, { align: 'right' });
+        doc.setFont('helvetica', 'bold');
+        doc.text(`${s.totalWorked} j`, marginX + 273, y + 4, { align: 'right' });
+        doc.setFont('helvetica', 'normal');
+        y += 5.5;
+      }
+    }
+  }
+
+  doc.save(`Planning_General_Periode_${startDate}_au_${endDate}.pdf`);
 }
 
 /**
@@ -260,7 +486,6 @@ export function exportPersonalPlanningPDF(params: {
     cycleAnchorDate
   );
 
-  // Header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
@@ -268,7 +493,7 @@ export function exportPersonalPlanningPDF(params: {
   const roleLabel =
     nurse.contractType === 'permanent'
       ? `Permanent · Poste ${nurse.rotationSlot}`
-      : 'Remplaçant(e)';
+      : 'Remplaçant(e) · Accès lecteur';
   doc.text(`Planning Personnel ${year} — ${fullName}`, marginX, 11);
 
   doc.setFont('helvetica', 'normal');
@@ -281,7 +506,6 @@ export function exportPersonalPlanningPDF(params: {
 
   drawLegend(doc, marginX, 22);
 
-  // Day numbers header (1..31)
   let y = 26;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.5);
@@ -353,7 +577,6 @@ export function exportPersonalPlanningPDF(params: {
       }
     }
 
-    // Monthly worked count
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(30, 41, 59);
@@ -367,7 +590,6 @@ export function exportPersonalPlanningPDF(params: {
     y += rowH + 0.8;
   }
 
-  // Annual summary strip
   y += 4;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
@@ -384,7 +606,6 @@ export function exportPersonalPlanningPDF(params: {
     y + 7.5
   );
 
-  // Replacements page if nurse has replacements in that year
   const nurseReqs = replacements.filter(
     (r) =>
       r.status !== 'cancelled' &&
@@ -433,4 +654,139 @@ export function exportPersonalPlanningPDF(params: {
 
   const safeName = fullName.replace(/[^a-zA-Z0-9_\-]/g, '_');
   doc.save(`Planning_Personnel_${safeName}_${year}.pdf`);
+}
+
+/**
+ * Exports a single nurse's Individual Planning strictly for a replacement period (startDate -> endDate).
+ */
+export function exportPersonalPeriodPDF(params: {
+  nurse: NurseProfile;
+  startDate: string;
+  endDate: string;
+  cabinetName: string;
+  nurses: NurseProfile[];
+  overrides: DayOverride[];
+  replacements: ReplacementRequest[];
+  cycleAnchorDate: string;
+}) {
+  const { nurse, startDate, endDate, cabinetName, nurses, overrides, replacements, cycleAnchorDate } = params;
+  const dates = getDayRange(startDate, endDate);
+  if (dates.length === 0) return;
+
+  const schedule = resolveScheduleForDates(
+    dates,
+    nurses,
+    overrides,
+    replacements,
+    cycleAnchorDate
+  );
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = 210;
+  const marginX = 14;
+  const fullName = `${nurse.firstName} ${nurse.lastName}`.trim();
+
+  const renderHeader = (pageNum: number, totalPages: number) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Planning Individuel — ${fullName}`, marginX, 14);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `${cabinetName} · Période du ${formatDateFR(startDate)} au ${formatDateFR(endDate)}`,
+      marginX,
+      19.5
+    );
+    doc.text(
+      `Page ${pageNum}/${totalPages} · Édité le ${new Date().toLocaleDateString('fr-FR')}`,
+      pageWidth - marginX,
+      14,
+      { align: 'right' }
+    );
+
+    doc.setFillColor(241, 245, 249);
+    doc.rect(marginX, 25, pageWidth - marginX * 2, 7.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text('Date', marginX + 3, 30);
+    doc.text('Secteur / Tournée', marginX + 55, 30);
+    doc.text('Détail du remplacement', marginX + 115, 30);
+  };
+
+  const rowsPerPage = 34;
+  const totalPages = Math.max(1, Math.ceil(dates.length / rowsPerPage));
+
+  for (let p = 0; p < totalPages; p++) {
+    if (p > 0) doc.addPage('a4', 'portrait');
+    renderHeader(p + 1, totalPages);
+
+    const slice = dates.slice(p * rowsPerPage, (p + 1) * rowsPerPage);
+    let y = 35;
+
+    for (const dateStr of slice) {
+      const cell = schedule.get(dateStr)?.get(nurse.id);
+      const sector: SectorCode = cell?.sector ?? 'repos';
+      const meta = SECTOR_META[sector];
+      const [r, g, b] = hexToRgb(meta.bgHex);
+      const [tr, tg, tb] = hexToRgb(meta.textHex);
+
+      doc.setDrawColor(226, 232, 240);
+      doc.line(marginX, y + 6.2, pageWidth - marginX, y + 6.2);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(formatDateFR(dateStr), marginX + 3, y + 4.3);
+
+      doc.setFillColor(r, g, b);
+      doc.setDrawColor(100, 116, 139);
+      doc.rect(marginX + 55, y + 0.8, 52, 4.8, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(tr, tg, tb);
+      doc.text(meta.label, marginX + 81, y + 4.1, { align: 'center' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(71, 85, 105);
+      let detail = '—';
+      if (cell?.replacingRequest) {
+        detail = `Remplace ${cell.replacingRequest.requesterName}${
+          cell.replacingRequest.reason ? ` (${cell.replacingRequest.reason})` : ''
+        }`;
+      } else if (cell?.replacedByRequest) {
+        detail = `Remplacé(e) par ${cell.replacedByRequest.replacementName}`;
+      } else if (cell?.pendingReplacement) {
+        detail = 'Demande en attente';
+      } else if (cell?.overrideNote) {
+        detail = cell.overrideNote;
+      }
+      doc.text(detail.slice(0, 42), marginX + 115, y + 4.3);
+
+      y += 6.5;
+    }
+
+    if (p === totalPages - 1) {
+      const s = summarizeNurseMonth(nurse.id, dates, schedule);
+      y += 4;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(marginX, y, pageWidth - marginX * 2, 12, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `Total sur la période : ${s.totalWorked} j travaillé(s) (Garde ${s.garde} · Marzy ${s.marzy} · Fourch. ${s.fourchambault} · Renfort ${s.renfort} · Repos ${s.repos})`,
+        marginX + 4,
+        y + 7.4
+      );
+    }
+  }
+
+  const safeName = fullName.replace(/[^a-zA-Z0-9_\-]/g, '_');
+  doc.save(`Planning_Individuel_${safeName}_${startDate}_au_${endDate}.pdf`);
 }

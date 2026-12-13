@@ -44,10 +44,17 @@ export function ReplacementModal({
   onSubmit,
 }: ReplacementModalProps) {
   const sorted = useMemo(() => sortNursesForPlanning(nurses).filter((n) => n.isActive), [nurses]);
+  const permanentNurses = useMemo(
+    () => sorted.filter((n) => n.contractType === 'permanent'),
+    [sorted]
+  );
+  const validInitialRequester =
+    initialRequesterId && permanentNurses.some((n) => n.id === initialRequesterId)
+      ? initialRequesterId
+      : undefined;
   const defaultRequester =
-    initialRequesterId ||
-    sorted.find((n) => n.contractType === 'permanent')?.id ||
-    sorted[0]?.id ||
+    validInitialRequester ||
+    permanentNurses[0]?.id ||
     '';
 
   const [requesterId, setRequesterId] = useState(defaultRequester);
@@ -105,8 +112,11 @@ export function ReplacementModal({
       setErrorMsg('La date de fin doit être postérieure ou égale à la date de début.');
       return;
     }
-    const requester = sorted.find((n) => n.id === requesterId);
-    if (!requester) return;
+    const requester = permanentNurses.find((n) => n.id === requesterId);
+    if (!requester) {
+      setErrorMsg('Seule une infirmière permanente peut effectuer une demande de remplacement.');
+      return;
+    }
     const eligibleRep = candidateEval.available.find((c) => c.nurse.id === replacementId)?.nurse;
     if (replacementId && !eligibleRep) {
       setErrorMsg('Seule une infirmière disponible sur toute la période peut être assignée.');
@@ -146,7 +156,7 @@ export function ReplacementModal({
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-xl shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <h2 id="replacement-modal-title" className="text-base font-semibold text-slate-900">
-            Déclarer une demande de remplacement
+            Déclarer un remplacement (permanents)
           </h2>
           <button
             type="button"
@@ -162,16 +172,16 @@ export function ReplacementModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Infirmière demandant le remplacement
+                Infirmière permanente à remplacer
               </label>
               <select
                 value={requesterId}
                 onChange={(e) => setRequesterId(e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
               >
-                {sorted.map((n) => (
+                {permanentNurses.map((n) => (
                   <option key={n.id} value={n.id}>
-                    {n.firstName} {n.lastName} ({n.contractType === 'permanent' ? `Permanent · Poste ${n.rotationSlot}` : 'Remplaçant'})
+                    {n.firstName} {n.lastName} (Permanent · Poste {n.rotationSlot})
                   </option>
                 ))}
               </select>

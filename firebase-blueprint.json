@@ -44,7 +44,7 @@
     },
     "CabinetMember": {
       "title": "CabinetMember",
-      "description": "Membre autorisé à consulter et modifier le planning du cabinet.",
+      "description": "Membre autorisé à consulter (lecteur) ou modifier (permanent/titulaire) le planning du cabinet.",
       "type": "object",
       "properties": {
         "uid": {
@@ -62,15 +62,91 @@
         },
         "memberRole": {
           "type": "string",
-          "enum": ["owner", "nurse"],
-          "description": "Rôle d'accès dans le cabinet"
+          "enum": ["owner", "nurse", "reader"],
+          "description": "Rôle d'accès dans le cabinet (owner/nurse = édition permanents, reader = lecteur remplaçant)"
+        },
+        "linkedNurseId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Identifiant éventuel de la fiche infirmière associée"
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Identifiant de l'invitation ayant créé cet accès (vide pour le propriétaire)"
         },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
-      "required": ["uid", "displayName", "memberRole", "createdAt"]
+      "required": ["uid", "displayName", "memberRole", "linkedNurseId", "inviteId", "createdAt"]
+    },
+    "CabinetInvite": {
+      "title": "CabinetInvite",
+      "description": "Invitation nominative par email Google pour accorder un accès permanent (édition) ou remplaçant (lecteur).",
+      "type": "object",
+      "properties": {
+        "cabinetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cabinetName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Email Google en minuscules du destinataire"
+        },
+        "memberRole": {
+          "type": "string",
+          "enum": ["nurse", "reader"],
+          "description": "Rôle attribué : nurse (permanent éditeur) ou reader (remplaçant lecteur)"
+        },
+        "linkedNurseId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Identifiant de la fiche associée (ex. nurse_remplacant_1)"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "cabinetId",
+        "cabinetName",
+        "email",
+        "memberRole",
+        "linkedNurseId",
+        "status",
+        "invitedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "NurseProfile": {
       "title": "NurseProfile",
@@ -182,7 +258,7 @@
     },
     "ReplacementRequest": {
       "title": "ReplacementRequest",
-      "description": "Demande de remplacement déclarée par un infirmier et prise en charge par un remplaçant ou confrère.",
+      "description": "Demande de remplacement déclarée uniquement par un infirmier permanent et gérée par les permanents.",
       "type": "object",
       "properties": {
         "requesterNurseId": {
@@ -190,7 +266,7 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Identifiant de l'infirmier demandant un remplacement"
+          "description": "Identifiant de l'infirmier permanent demandant un remplacement"
         },
         "requesterName": {
           "type": "string",
@@ -317,7 +393,11 @@
     },
     "/cabinets/{cabinetId}/members/{memberUid}": {
       "schema": { "$ref": "#/entities/CabinetMember" },
-      "description": "Membres autorisés à accéder au planning du cabinet."
+      "description": "Membres autorisés à consulter (reader) ou modifier (owner/nurse) le planning du cabinet."
+    },
+    "/cabinetInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/CabinetInvite" },
+      "description": "Invitations nominatives par email Google pour rejoindre un cabinet."
     },
     "/cabinets/{cabinetId}/nurses/{nurseId}": {
       "schema": { "$ref": "#/entities/NurseProfile" },
@@ -329,7 +409,7 @@
     },
     "/cabinets/{cabinetId}/replacements/{requestId}": {
       "schema": { "$ref": "#/entities/ReplacementRequest" },
-      "description": "Demandes de remplacement et prises de remplacement."
+      "description": "Demandes de remplacement déclarées et gérées par les permanents."
     },
     "/cabinets/{cabinetId}/overrides/{overrideId}": {
       "schema": { "$ref": "#/entities/DayOverride" },

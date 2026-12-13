@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { FileDown } from 'lucide-react';
+import { FileDown, Printer } from 'lucide-react';
 import {
   Cabinet,
   DayOverride,
@@ -7,7 +7,12 @@ import {
   ReplacementRequest,
   ResolvedCell,
 } from '../types/planning';
-import { exportGeneralPlanningPDF, exportPersonalPlanningPDF } from '../utils/pdfExporter';
+import {
+  exportGeneralPlanningPDF,
+  exportPersonalPeriodPDF,
+  exportPersonalPlanningPDF,
+  exportReplacementPeriodGeneralPDF,
+} from '../utils/pdfExporter';
 import {
   formatDateFR,
   formatShortDayLabel,
@@ -109,7 +114,7 @@ export function AnnualScheduleView({
           <select
             value={selectedNurseFilter}
             onChange={(e) => setSelectedNurseFilter(e.target.value)}
-            className="px-3 py-2 text-sm font-medium bg-white border border-slate-200 rounded-lg cursor-pointer"
+            className="w-full sm:w-auto min-w-0 max-w-full px-3 py-2 text-sm font-medium bg-white border border-slate-200 rounded-lg cursor-pointer truncate"
           >
             <option value="all">Planning général (toute l’équipe)</option>
             {activeNurses.map((n) => (
@@ -170,8 +175,92 @@ export function AnnualScheduleView({
             <FileDown className="w-3.5 h-3.5" />
             Exporter Planning Général {selectedYear} (PDF)
           </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap no-print"
+            title="Imprimer la vue annuelle"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Imprimer
+          </button>
         </div>
       </div>
+
+      {(() => {
+        const acceptedList = replacements.filter((r) => {
+          if (r.status !== 'accepted') return false;
+          if (focusedNurse && focusedNurse.contractType === 'remplacant') {
+            return r.replacementNurseId === focusedNurse.id;
+          }
+          return true;
+        });
+        if (acceptedList.length === 0) return null;
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+            <span className="font-semibold text-slate-800">
+              Exports PDF par période de remplacement :
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {acceptedList.slice(0, 6).map((req) => {
+                const repNurse = activeNurses.find((n) => n.id === req.replacementNurseId);
+                return (
+                  <div
+                    key={req.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg"
+                  >
+                    <span className="text-slate-700 font-mono-tabular">
+                      {formatDateFR(req.startDate).slice(4, 10)} →{' '}
+                      {formatDateFR(req.endDate).slice(4, 10)}
+                    </span>
+                    <span className="text-slate-500">({req.replacementName})</span>
+                    {repNurse && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          exportPersonalPeriodPDF({
+                            nurse: repNurse,
+                            startDate: req.startDate,
+                            endDate: req.endDate,
+                            cabinetName: cabinet.name,
+                            nurses: activeNurses,
+                            overrides,
+                            replacements,
+                            cycleAnchorDate: cabinet.cycleAnchorDate,
+                          })
+                        }
+                        className="px-1.5 py-0.5 text-[11px] font-semibold text-sky-900 bg-sky-100 hover:bg-sky-200 rounded cursor-pointer"
+                        title="Télécharger le planning individuel de cette période"
+                      >
+                        Indiv.
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportReplacementPeriodGeneralPDF({
+                          startDate: req.startDate,
+                          endDate: req.endDate,
+                          cabinetName: cabinet.name,
+                          nurses: activeNurses,
+                          overrides,
+                          replacements,
+                          cycleAnchorDate: cabinet.cycleAnchorDate,
+                          replacementRequest: req,
+                        })
+                      }
+                      className="px-1.5 py-0.5 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded cursor-pointer"
+                      title="Télécharger le planning général sur cette période"
+                    >
+                      Général
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       <SectorLegend />
 

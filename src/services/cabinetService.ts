@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -10,19 +11,30 @@ import {
   setDoc,
   Unsubscribe,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   Cabinet,
+  CabinetInitResult,
+  CabinetInvite,
+  CabinetMember,
+  CabinetSession,
   ContractType,
   DayOverride,
+  MemberRole,
   NursePrivateContact,
   NurseProfile,
   ReplacementRequest,
   ReplacementStatus,
   SectorCode,
 } from '../types/planning';
+
+const BOOTSTRAP_OWNER_EMAILS = new Set([
+  'louis.vandenschrick@gmail.com',
+  'cevanders@gmail.com',
+]);
 
 const DEFAULT_NURSES: Array<{
   id: string;
@@ -82,7 +94,7 @@ const DEFAULT_NURSES: Array<{
     contractType: 'remplacant',
     rotationSlot: 0,
     avatarColor: '#D97706',
-    availabilityNote: 'Nom à saisir au moment voulu',
+    availabilityNote: 'Accès lecteur · Nom à saisir par les permanents',
   },
   {
     id: 'nurse_remplacant_2',
@@ -92,7 +104,7 @@ const DEFAULT_NURSES: Array<{
     contractType: 'remplacant',
     rotationSlot: 0,
     avatarColor: '#7C3AED',
-    availabilityNote: 'Nom à saisir au moment voulu',
+    availabilityNote: 'Accès lecteur · Nom à saisir par les permanents',
   },
 ];
 
@@ -108,10 +120,126 @@ export function getCabinetIdForUid(uid: string): string {
   return `cab_${sanitizeId(uid)}`;
 }
 
+async function resolveInvitedCabinetSession(
+  uid: string,
+  displayName: string,
+  email: string
+): Promise<CabinetSession | null> {
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail) return null;
+
+  try {
+    const invQ = query(
+      collection(db, 'cabinetInvites'),
+      where('email', '==', normalizedEmail),
+      limit(10)
+    );
+    const invSnap = await getDocs(invQ);
+    if (invSnap.empty) return null;
+
+    // 1) Check pending invites first -> accept atomically
+    const pendingDocs = invSnap.docs.filter((d) => d.data().status === 'pending');
+    for (const invDoc of pendingDocs) {
+      const invData = invDoc.data();
+      const targetCabinetId = String(invData.cabinetId);
+      const role = invData.memberRole === 'nurse' ? 'nurse' : 'reader';
+      const linkedNurseId = String(invData.linkedNurseId ?? '');
+
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'cabinets', targetCabinetId, 'members', uid), {
+          uid,
+          displayName: clampStr(displayName || normalizedEmail, 80) || 'Membre',
+          memberRole: role,
+          linkedNurseId,
+          inviteId: invDoc.id,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(invDoc.ref, {
+          status: 'accepted',
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+
+        const cabSnap = await getDoc(doc(db, 'cabinets', targetCabinetId));
+        if (cabSnap.exists()) {
+          const d = cabSnap.data();
+          const rawName = String(d.name || 'Cabinet Marzy');
+          return {
+            cabinet: {
+              id: cabSnap.id,
+              name: rawName === 'Cabinet Marzy · Fourchambault' ? 'Cabinet Marzy' : rawName,
+              ownerId: String(d.ownerId),
+              baseYear: Number(d.baseYear || 2027),
+              cycleAnchorDate: String(d.cycleAnchorDate || '2027-01-01'),
+            },
+            memberRole: role,
+            linkedNurseId,
+          };
+        }
+      } catch {
+        // Invite may have been revoked or already invalid; continue checking other invites
+      }
+    }
+
+    // 2) Check already-accepted invites -> verify active membership still exists
+    const acceptedDocs = invSnap.docs.filter((d) => d.data().status === 'accepted');
+    for (const invDoc of acceptedDocs) {
+      const targetCabinetId = String(invDoc.data().cabinetId);
+      try {
+        const memberSnap = await getDoc(doc(db, 'cabinets', targetCabinetId, 'members', uid));
+        if (!memberSnap.exists()) continue;
+        const mData = memberSnap.data();
+        const role: MemberRole =
+          mData.memberRole === 'owner'
+            ? 'owner'
+            : mData.memberRole === 'nurse'
+            ? 'nurse'
+            : 'reader';
+        const linkedNurseId = String(mData.linkedNurseId ?? '');
+
+        const cabSnap = await getDoc(doc(db, 'cabinets', targetCabinetId));
+        if (cabSnap.exists()) {
+          const d = cabSnap.data();
+          const rawName = String(d.name || 'Cabinet Marzy');
+          return {
+            cabinet: {
+              id: cabSnap.id,
+              name: rawName === 'Cabinet Marzy · Fourchambault' ? 'Cabinet Marzy' : rawName,
+              ownerId: String(d.ownerId),
+              baseYear: Number(d.baseYear || 2027),
+              cycleAnchorDate: String(d.cycleAnchorDate || '2027-01-01'),
+            },
+            memberRole: role,
+            linkedNurseId,
+          };
+        }
+      } catch {
+        // Membership revoked or cabinet unreachable
+      }
+    }
+  } catch {
+    // Non-blocking fallback to own cabinet
+  }
+
+  return null;
+}
+
 export async function ensureCabinetInitialized(
   uid: string,
-  displayName: string
-): Promise<Cabinet> {
+  displayName: string,
+  email?: string | null
+): Promise<CabinetInitResult> {
+  const normalizedEmail = (email ?? '').trim().toLowerCase();
+
+  // First check if user is invited to an existing shared cabinet (e.g. substitute reader or permanent colleague)
+  if (normalizedEmail) {
+    const invitedSession = await resolveInvitedCabinetSession(uid, displayName, normalizedEmail);
+    if (invitedSession) {
+      return { status: 'authorized', session: invitedSession };
+    }
+  }
+
   const cabinetId = getCabinetIdForUid(uid);
   const cabinetRef = doc(db, 'cabinets', cabinetId);
 
@@ -125,7 +253,7 @@ export async function ensureCabinetInitialized(
   if (snap.exists()) {
     const data = snap.data();
 
-    // If previous default placeholder names ('Claudine' / 'Sophie') are still untouched, clear them to unnamed substitutes
+    // Non-blocking cleanup of legacy placeholder names if untouched
     try {
       const [old1, old2, oldCharley] = await Promise.all([
         getDoc(doc(db, 'cabinets', cabinetId, 'nurses', 'nurse_claudine')),
@@ -142,7 +270,7 @@ export async function ensureCabinetInitialized(
         migrateBatch.update(old1.ref, {
           firstName: 'Remplaçant 1',
           initials: 'R1',
-          availabilityNote: 'Nom à saisir au moment voulu',
+          availabilityNote: 'Accès lecteur · Nom à saisir par les permanents',
           updatedAt: serverTimestamp(),
         });
         hasMigration = true;
@@ -155,7 +283,7 @@ export async function ensureCabinetInitialized(
         migrateBatch.update(old2.ref, {
           firstName: 'Remplaçant 2',
           initials: 'R2',
-          availabilityNote: 'Nom à saisir au moment voulu',
+          availabilityNote: 'Accès lecteur · Nom à saisir par les permanents',
           updatedAt: serverTimestamp(),
         });
         hasMigration = true;
@@ -173,23 +301,43 @@ export async function ensureCabinetInitialized(
       if (hasMigration) {
         await migrateBatch.commit();
       }
+      if (data.name === 'Cabinet Marzy · Fourchambault' && data.ownerId === uid) {
+        await updateDoc(cabinetRef, {
+          name: 'Cabinet Marzy',
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch {
       // Non-blocking cleanup
     }
 
+    const rawName = String(data.name || 'Cabinet Marzy');
     return {
-      id: snap.id,
-      name: String(data.name || 'Cabinet Infirmier'),
-      ownerId: String(data.ownerId || uid),
-      baseYear: Number(data.baseYear || 2027),
-      cycleAnchorDate: String(data.cycleAnchorDate || '2027-01-01'),
+      status: 'authorized',
+      session: {
+        cabinet: {
+          id: snap.id,
+          name: rawName === 'Cabinet Marzy · Fourchambault' ? 'Cabinet Marzy' : rawName,
+          ownerId: String(data.ownerId || uid),
+          baseYear: Number(data.baseYear || 2027),
+          cycleAnchorDate: String(data.cycleAnchorDate || '2027-01-01'),
+        },
+        memberRole: 'owner',
+        linkedNurseId: '',
+      },
     };
+  }
+
+  // Only pre-authorized bootstrap owner accounts can initialize a new cabinet without an invitation.
+  // Any other Google account remains strictly blocked until a Permanent account authorizes them.
+  if (!normalizedEmail || !BOOTSTRAP_OWNER_EMAILS.has(normalizedEmail)) {
+    return { status: 'unauthorized' };
   }
 
   // Batch 1: Create Cabinet + Owner Member atomically
   const batch1 = writeBatch(db);
   const cabinetPayload = {
-    name: 'Cabinet Marzy · Fourchambault',
+    name: 'Cabinet Marzy',
     ownerId: uid,
     baseYear: 2027,
     cycleAnchorDate: '2027-01-01',
@@ -200,6 +348,8 @@ export async function ensureCabinetInitialized(
     uid,
     displayName: clampStr(displayName || 'Responsable', 80) || 'Responsable',
     memberRole: 'owner',
+    linkedNurseId: '',
+    inviteId: '',
     createdAt: serverTimestamp(),
   };
 
@@ -245,11 +395,18 @@ export async function ensureCabinetInitialized(
   }
 
   return {
-    id: cabinetId,
-    name: cabinetPayload.name,
-    ownerId: uid,
-    baseYear: cabinetPayload.baseYear,
-    cycleAnchorDate: cabinetPayload.cycleAnchorDate,
+    status: 'authorized',
+    session: {
+      cabinet: {
+        id: cabinetId,
+        name: cabinetPayload.name,
+        ownerId: uid,
+        baseYear: cabinetPayload.baseYear,
+        cycleAnchorDate: cabinetPayload.cycleAnchorDate,
+      },
+      memberRole: 'owner',
+      linkedNurseId: '',
+    },
   };
 }
 
@@ -263,9 +420,10 @@ export function subscribeToCabinet(
     (snap) => {
       if (snap.exists()) {
         const d = snap.data();
+        const rawName = String(d.name || 'Cabinet Marzy');
         onData({
           id: snap.id,
-          name: String(d.name),
+          name: rawName === 'Cabinet Marzy · Fourchambault' ? 'Cabinet Marzy' : rawName,
           ownerId: String(d.ownerId),
           baseYear: Number(d.baseYear),
           cycleAnchorDate: String(d.cycleAnchorDate),
@@ -361,6 +519,124 @@ export function subscribeToOverrides(
     },
     (err) => handleFirestoreError(err, OperationType.LIST, path)
   );
+}
+
+export function subscribeToCabinetMembers(
+  cabinetId: string,
+  onData: (members: CabinetMember[]) => void
+): Unsubscribe {
+  const path = `cabinets/${cabinetId}/members`;
+  const q = query(collection(db, 'cabinets', cabinetId, 'members'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CabinetMember[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid),
+          displayName: String(data.displayName),
+          memberRole: (data.memberRole as MemberRole) || 'reader',
+          linkedNurseId: String(data.linkedNurseId ?? ''),
+          inviteId: String(data.inviteId ?? ''),
+        };
+      });
+      onData(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export function subscribeToCabinetInvites(
+  uid: string,
+  onData: (invites: CabinetInvite[]) => void
+): Unsubscribe {
+  const path = 'cabinetInvites';
+  const q = query(
+    collection(db, 'cabinetInvites'),
+    where('invitedByUid', '==', uid),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CabinetInvite[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          cabinetId: String(data.cabinetId),
+          cabinetName: String(data.cabinetName),
+          email: String(data.email),
+          memberRole: data.memberRole === 'nurse' ? 'nurse' : 'reader',
+          linkedNurseId: String(data.linkedNurseId ?? ''),
+          status: data.status === 'accepted' ? 'accepted' : 'pending',
+          invitedByUid: String(data.invitedByUid),
+        };
+      });
+      onData(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path)
+  );
+}
+
+export async function createCabinetInvite(input: {
+  cabinetId: string;
+  cabinetName: string;
+  email: string;
+  memberRole: 'nurse' | 'reader';
+  linkedNurseId: string;
+}): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const normalizedEmail = input.email.trim().toLowerCase().slice(0, 120);
+  if (!normalizedEmail || !normalizedEmail.includes('@')) {
+    throw new Error('Adresse email Google invalide.');
+  }
+  const inviteId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `cabinetInvites/${inviteId}`;
+  try {
+    await setDoc(doc(db, 'cabinetInvites', inviteId), {
+      cabinetId: input.cabinetId,
+      cabinetName: clampStr(input.cabinetName, 100) || 'Cabinet Infirmier',
+      email: normalizedEmail,
+      memberRole: input.memberRole,
+      linkedNurseId: input.linkedNurseId,
+      status: 'pending',
+      invitedByUid: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeCabinetInvite(inviteId: string): Promise<void> {
+  const path = `cabinetInvites/${inviteId}`;
+  try {
+    await deleteDoc(doc(db, 'cabinetInvites', inviteId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function removeCabinetMember(
+  cabinetId: string,
+  memberUid: string,
+  inviteId?: string
+): Promise<void> {
+  const path = `cabinets/${cabinetId}/members/${memberUid}`;
+  try {
+    await deleteDoc(doc(db, 'cabinets', cabinetId, 'members', memberUid));
+    if (inviteId) {
+      try {
+        await deleteDoc(doc(db, 'cabinetInvites', inviteId));
+      } catch {
+        // Non-blocking cleanup if invite was already removed
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }
 
 export async function updateCabinetSettings(
@@ -487,7 +763,7 @@ export async function renameSubstituteQuick(
     await updateDoc(doc(db, 'cabinets', cabinetId, 'nurses', nurseId), {
       firstName: cleanName,
       initials,
-      availabilityNote: 'Remplaçant(e) enregistré(e)',
+      availabilityNote: 'Accès lecteur · Remplaçant(e) enregistré(e)',
       updatedAt: serverTimestamp(),
     });
     return cleanName;

@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
   FileDown,
+  Printer,
   User,
   Users,
 } from 'lucide-react';
@@ -14,7 +15,12 @@ import {
   ReplacementRequest,
   ResolvedCell,
 } from '../types/planning';
-import { exportGeneralPlanningPDF, exportPersonalPlanningPDF } from '../utils/pdfExporter';
+import {
+  exportGeneralPlanningPDF,
+  exportPersonalPeriodPDF,
+  exportPersonalPlanningPDF,
+  exportReplacementPeriodGeneralPDF,
+} from '../utils/pdfExporter';
 import {
   evaluateDayCoverage,
   formatDateFR,
@@ -38,6 +44,7 @@ interface MonthlyScheduleViewProps {
   nurses: NurseProfile[];
   overrides: DayOverride[];
   replacements: ReplacementRequest[];
+  isReadOnly: boolean;
   onChangeYear: (year: number) => void;
   onChangeMonth: (month0: number) => void;
   onChangeFocusedNurse: (nurseId: string) => void;
@@ -52,6 +59,7 @@ export function MonthlyScheduleView({
   nurses,
   overrides,
   replacements,
+  isReadOnly,
   onChangeYear,
   onChangeMonth,
   onChangeFocusedNurse,
@@ -104,6 +112,31 @@ export function MonthlyScheduleView({
     [activeNurses, focusedNurseId]
   );
 
+  const activeReplacements = useMemo(() => {
+    return replacements.filter((r) => {
+      if (r.status !== 'accepted') return false;
+      if (focusedNurse && focusedNurse.contractType === 'remplacant') {
+        return r.replacementNurseId === focusedNurse.id;
+      }
+      return true;
+    });
+  }, [replacements, focusedNurse]);
+
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
+  const [customStart, setCustomStart] = useState<string>('');
+  const [customEnd, setCustomEnd] = useState<string>('');
+
+  const effectivePeriod = useMemo(() => {
+    const picked = activeReplacements.find((r) => r.id === selectedPeriodId) ?? activeReplacements[0];
+    if (customStart && customEnd && customEnd >= customStart) {
+      return { startDate: customStart, endDate: customEnd, req: undefined };
+    }
+    if (picked) {
+      return { startDate: picked.startDate, endDate: picked.endDate, req: picked };
+    }
+    return null;
+  }, [activeReplacements, selectedPeriodId, customStart, customEnd]);
+
   const handlePrevMonth = () => {
     if (selectedMonth === 0) {
       onChangeYear(selectedYear - 1);
@@ -125,11 +158,11 @@ export function MonthlyScheduleView({
   const renderNurseRow = (nurse: NurseProfile) => {
     return (
       <tr key={nurse.id} className="hover:bg-slate-50/60 transition-colors">
-        <td className="sticky left-0 z-10 bg-white border-b border-r border-slate-200 px-3 py-1.5 min-w-[148px] max-w-[168px]">
+        <td className="sticky left-0 z-10 bg-white border-b border-r border-slate-200 px-2 sm:px-3 py-1.5 w-[112px] min-w-[112px] sm:w-[156px] sm:min-w-[156px] max-w-[168px]">
           <button
             type="button"
             onClick={() => onChangeFocusedNurse(nurse.id)}
-            className="flex items-center gap-2 text-left w-full group cursor-pointer"
+            className="flex items-center gap-1.5 sm:gap-2 text-left w-full group cursor-pointer"
             title={`Voir le planning personnel de ${nurse.firstName}`}
           >
             <span
@@ -139,7 +172,7 @@ export function MonthlyScheduleView({
             <span className="text-xs font-semibold text-slate-900 group-hover:text-sky-700 truncate">
               {nurse.firstName}
             </span>
-            <span className="text-[10px] text-slate-400 shrink-0">
+            <span className="hidden sm:inline text-[10px] text-slate-400 shrink-0">
               {nurse.contractType === 'permanent' ? `P${nurse.rotationSlot}` : 'Rempl.'}
             </span>
           </button>
@@ -265,16 +298,16 @@ export function MonthlyScheduleView({
           </select>
 
           {/* General vs Personal filter */}
-          <div className="inline-flex items-center gap-1.5 pl-2">
+          <div className="flex items-center gap-1.5 w-full sm:w-auto min-w-0 sm:pl-2">
             {focusedNurse ? (
-              <User className="w-4 h-4 text-sky-700" />
+              <User className="w-4 h-4 text-sky-700 shrink-0" />
             ) : (
-              <Users className="w-4 h-4 text-slate-500" />
+              <Users className="w-4 h-4 text-slate-500 shrink-0" />
             )}
             <select
               value={focusedNurseId}
               onChange={(e) => onChangeFocusedNurse(e.target.value)}
-              className="px-3 py-2 text-sm font-medium bg-white border border-slate-200 rounded-lg cursor-pointer"
+              className="w-full sm:w-auto min-w-0 max-w-full px-3 py-2 text-sm font-medium bg-white border border-slate-200 rounded-lg cursor-pointer truncate"
             >
               <option value="all">Planning général (6 infirmières)</option>
               {activeNurses.map((n) => (
@@ -326,8 +359,115 @@ export function MonthlyScheduleView({
             <FileDown className="w-3.5 h-3.5" />
             Planning général {selectedYear} (PDF)
           </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap no-print"
+            title="Imprimer la vue actuelle"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Imprimer
+          </button>
         </div>
       </div>
+
+      {/* Replacement Period Print & PDF Bar */}
+      {(activeReplacements.length > 0 || focusedNurse?.contractType === 'remplacant' || isReadOnly) && (
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 no-print">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-slate-800">
+              Impression / PDF période de remplacement :
+            </span>
+            {activeReplacements.length > 0 && (
+              <select
+                value={selectedPeriodId || activeReplacements[0]?.id || ''}
+                onChange={(e) => {
+                  setSelectedPeriodId(e.target.value);
+                  setCustomStart('');
+                  setCustomEnd('');
+                }}
+                className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+              >
+                {activeReplacements.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {formatDateFR(r.startDate).slice(4)} → {formatDateFR(r.endDate).slice(4)} ·{' '}
+                    {r.replacementName} (rempl. {r.requesterName})
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-slate-500">ou du</span>
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => {
+                  setCustomStart(e.target.value);
+                  if (!customEnd || customEnd < e.target.value) setCustomEnd(e.target.value);
+                }}
+                className="px-2 py-1 text-xs font-mono-tabular bg-white border border-slate-300 rounded-lg"
+              />
+              <span className="text-slate-500">au</span>
+              <input
+                type="date"
+                value={customEnd}
+                min={customStart}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                className="px-2 py-1 text-xs font-mono-tabular bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {effectivePeriod && focusedNurse && (
+              <button
+                type="button"
+                onClick={() =>
+                  exportPersonalPeriodPDF({
+                    nurse: focusedNurse,
+                    startDate: effectivePeriod.startDate,
+                    endDate: effectivePeriod.endDate,
+                    cabinetName: cabinet.name,
+                    nurses: activeNurses,
+                    overrides,
+                    replacements,
+                    cycleAnchorDate: cabinet.cycleAnchorDate,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-sky-950 bg-sky-100 border border-sky-300 rounded-lg hover:bg-sky-200 cursor-pointer whitespace-nowrap"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Individuel période ({focusedNurse.firstName})
+              </button>
+            )}
+            {effectivePeriod ? (
+              <button
+                type="button"
+                onClick={() =>
+                  exportReplacementPeriodGeneralPDF({
+                    startDate: effectivePeriod.startDate,
+                    endDate: effectivePeriod.endDate,
+                    cabinetName: cabinet.name,
+                    nurses: activeNurses,
+                    overrides,
+                    replacements,
+                    cycleAnchorDate: cabinet.cycleAnchorDate,
+                    replacementRequest: effectivePeriod.req,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Planning général période (PDF)
+              </button>
+            ) : (
+              <span className="text-xs text-slate-400">
+                Sélectionnez des dates pour exporter la période
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       <SectorLegend />
 
@@ -376,7 +516,9 @@ export function MonthlyScheduleView({
             </span>
           </div>
           <span className="text-[11px] text-amber-800 shrink-0">
-            Cliquez sur une cellule pour modifier ou assigner un remplaçant
+            {isReadOnly
+              ? 'Consultez la grille ou contactez une infirmière permanente'
+              : 'Cliquez sur une cellule pour modifier ou assigner un remplaçant'}
           </span>
         </div>
       )}
@@ -390,7 +532,10 @@ export function MonthlyScheduleView({
                 Planning personnel — {focusedNurse.firstName} {focusedNurse.lastName}
               </h2>
               <p className="text-xs text-slate-500">
-                {FRENCH_MONTHS[selectedMonth]} {selectedYear} · Cliquez sur un jour pour demander un remplacement ou modifier l’affectation.
+                {FRENCH_MONTHS[selectedMonth]} {selectedYear} ·{' '}
+                {isReadOnly
+                  ? 'Mode lecteur : cliquez sur un jour pour consulter le détail ou exporter la période.'
+                  : 'Cliquez sur un jour pour demander un remplacement ou modifier l’affectation.'}
               </p>
             </div>
             <button
@@ -467,7 +612,7 @@ export function MonthlyScheduleView({
             <table className="w-full border-collapse table-fixed min-w-[1040px]">
               <thead>
                 <tr className="bg-slate-50">
-                  <th className="sticky left-0 z-20 bg-slate-50 border-b border-r border-slate-200 px-3 py-2 text-left text-xs font-semibold text-slate-700 w-[156px]">
+                  <th className="sticky left-0 z-20 bg-slate-50 border-b border-r border-slate-200 px-2 sm:px-3 py-2 text-left text-xs font-semibold text-slate-700 w-[112px] min-w-[112px] sm:w-[156px] sm:min-w-[156px]">
                     {FRENCH_MONTHS[selectedMonth]} {selectedYear}
                   </th>
                   {monthDates.map((dateStr) => {

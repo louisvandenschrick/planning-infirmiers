@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { CalendarPlus, Lock, LogOut } from 'lucide-react';
+import { CalendarPlus, Eye, Lock, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AccessGate } from './components/AccessGate';
 import { AnnualScheduleView } from './components/AnnualScheduleView';
 import { CellInspectorDrawer } from './components/CellInspectorDrawer';
@@ -13,13 +13,18 @@ import { auth, googleProvider } from './firebase';
 import {
   acceptReplacementRequest,
   cancelReplacementRequest,
+  createCabinetInvite,
   createReplacementRequest,
   deleteReplacementRequest,
   ensureCabinetInitialized,
+  removeCabinetMember,
   removeDayOverride,
   renameSubstituteQuick,
   reopenReplacementRequest,
+  revokeCabinetInvite,
   subscribeToCabinet,
+  subscribeToCabinetInvites,
+  subscribeToCabinetMembers,
   subscribeToNurses,
   subscribeToOverrides,
   subscribeToReplacements,
@@ -30,7 +35,10 @@ import {
 } from './services/cabinetService';
 import {
   Cabinet,
+  CabinetInvite,
+  CabinetMember,
   DayOverride,
+  MemberRole,
   NurseProfile,
   ReplacementRequest,
   ResolvedCell,
@@ -45,10 +53,17 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
   const [authError, setAuthError] = useState('');
 
   const [cabinet, setCabinet] = useState<Cabinet | null>(null);
+  const [memberRole, setMemberRole] = useState<MemberRole>('owner');
+  const [linkedNurseId, setLinkedNurseId] = useState<string>('');
+  const [viewerProfile, setViewerProfile] = useState<string>('permanent_editor');
   const [nurses, setNurses] = useState<NurseProfile[]>([]);
   const [replacements, setReplacements] = useState<ReplacementRequest[]>([]);
   const [overrides, setOverrides] = useState<DayOverride[]>([]);
+  const [members, setMembers] = useState<CabinetMember[]>([]);
+  const [invites, setInvites] = useState<CabinetInvite[]>([]);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [accessCheckCount, setAccessCheckCount] = useState(0);
 
   const [activeTab, setActiveTab] = useState<NavTab>('mensuel');
   const [selectedYear, setSelectedYear] = useState<number>(2027);
@@ -76,9 +91,15 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
   useEffect(() => {
     if (!authReady || !user) {
       setCabinet(null);
+      setMemberRole('owner');
+      setLinkedNurseId('');
+      setViewerProfile('permanent_editor');
       setNurses([]);
       setReplacements([]);
       setOverrides([]);
+      setMembers([]);
+      setInvites([]);
+      setAccessDenied(false);
       return;
     }
 
@@ -86,20 +107,50 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
     let unsubNurses: (() => void) | undefined;
     let unsubRep: (() => void) | undefined;
     let unsubOv: (() => void) | undefined;
+    let unsubMembers: (() => void) | undefined;
+    let unsubInvites: (() => void) | undefined;
     let cancelled = false;
 
     const init = async () => {
       setLoadingWorkspace(true);
+      setAccessDenied(false);
       try {
-        const cab = await ensureCabinetInitialized(user.uid, user.displayName || 'Responsable');
+        const initResult = await ensureCabinetInitialized(
+          user.uid,
+          user.displayName || 'Responsable',
+          user.email
+        );
         if (cancelled) return;
-        setCabinet(cab);
-        setSelectedYear(cab.baseYear || 2027);
 
-        unsubCab = subscribeToCabinet(cab.id, (updated) => setCabinet(updated));
-        unsubNurses = subscribeToNurses(cab.id, (list) => setNurses(list));
-        unsubRep = subscribeToReplacements(cab.id, (list) => setReplacements(list));
-        unsubOv = subscribeToOverrides(cab.id, (list) => setOverrides(list));
+        if (initResult.status === 'unauthorized') {
+          setCabinet(null);
+          setAccessDenied(true);
+          return;
+        }
+
+        const { session } = initResult;
+        setCabinet(session.cabinet);
+        setMemberRole(session.memberRole);
+        setLinkedNurseId(session.linkedNurseId);
+        setViewerProfile(
+          session.memberRole === 'reader'
+            ? session.linkedNurseId || 'reader_locked'
+            : 'permanent_editor'
+        );
+        if (session.memberRole === 'reader' && session.linkedNurseId) {
+          setFocusedNurseId(session.linkedNurseId);
+        }
+        setSelectedYear(session.cabinet.baseYear || 2027);
+
+        unsubCab = subscribeToCabinet(session.cabinet.id, (updated) => setCabinet(updated));
+        unsubNurses = subscribeToNurses(session.cabinet.id, (list) => setNurses(list));
+        unsubRep = subscribeToReplacements(session.cabinet.id, (list) => setReplacements(list));
+        unsubOv = subscribeToOverrides(session.cabinet.id, (list) => setOverrides(list));
+
+        if (session.memberRole === 'owner' || session.memberRole === 'nurse') {
+          unsubMembers = subscribeToCabinetMembers(session.cabinet.id, (m) => setMembers(m));
+          unsubInvites = subscribeToCabinetInvites(user.uid, (inv) => setInvites(inv));
+        }
       } finally {
         if (!cancelled) setLoadingWorkspace(false);
       }
@@ -113,8 +164,23 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
       unsubNurses?.();
       unsubRep?.();
       unsubOv?.();
+      unsubMembers?.();
+      unsubInvites?.();
     };
-  }, [authReady, user]);
+  }, [authReady, user, accessCheckCount]);
+
+  const isReadOnly = memberRole === 'reader' || viewerProfile !== 'permanent_editor';
+
+  useEffect(() => {
+    if (isReadOnly && repModalOpen) {
+      setRepModalOpen(false);
+    }
+  }, [isReadOnly, repModalOpen]);
+
+  const substitutes = useMemo(
+    () => nurses.filter((n) => n.contractType === 'remplacant' && n.isActive),
+    [nurses]
+  );
 
   const inspectedDayCells = useMemo(() => {
     if (!inspectedCell || !cabinet) return null;
@@ -161,7 +227,7 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
               Tournée &amp; Relève
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Planning annuel et mensuel pour cabinet de 6 infirmières (4 permanents et 2 remplaçants) : roulement sur 28 jours, secteurs Marzy, Fourchambault, La Garde et Renfort, remplacements en direct et édition PDF.
+              Planning annuel et mensuel pour cabinet de 6 infirmières (4 permanents éditeurs et 2 remplaçants en accès lecteur) : roulement sur 28 jours, secteurs Marzy, Fourchambault, La Garde et Renfort, remplacements et édition PDF.
             </p>
           </div>
 
@@ -202,33 +268,131 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
     );
   }
 
+  if (accessDenied) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-6">
+        <div className="w-full max-w-md bg-white border border-red-200 rounded-xl p-7 shadow-sm space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-lg bg-red-50 border border-red-200 flex items-center justify-center text-red-700 shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h1 className="text-lg font-bold text-slate-900">
+                Accès à l’application refusé
+              </h1>
+              <p className="text-xs text-slate-500 truncate">
+                Compte connecté : <strong className="text-slate-800">{user.email}</strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-red-50/70 border border-red-200 rounded-lg p-3.5 text-xs text-red-950 leading-relaxed space-y-2">
+            <p>
+              Ce compte Google ne dispose d’aucun droit d’accès (ni <strong>Permanent</strong>, ni <strong>Remplaçant</strong>) sur le cabinet.
+            </p>
+            <p>
+              L’accès reste strictement interdit tant qu’un compte Google <strong>Permanent</strong> n’a pas autorisé cette adresse depuis l’onglet <em>Équipe → Accès partagé des comptes Google</em>.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={() => setAccessCheckCount((c) => c + 1)}
+              disabled={loadingWorkspace}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingWorkspace ? 'animate-spin' : ''}`} />
+              {loadingWorkspace ? 'Vérification en cours...' : 'Vérifier à nouveau mes droits'}
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Changer de compte
+              </button>
+              <button
+                type="button"
+                onClick={onLockApp}
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Verrouiller
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* 3-Zone Top Bar Contract */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 no-print">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-element wordmark */}
+      {/* Two-row Header: Wordmark + CTA on Row 1, Highlighted Navigation Bar on Row 2 */}
+      <header className="bg-white sticky top-0 z-30 shadow-xs no-print">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-13 flex items-center justify-between gap-4">
+          {/* Wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('mensuel')}
-            className="text-base font-display font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            className="text-base sm:text-lg font-display font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
           >
             Tournée &amp; Relève
           </button>
 
-          {/* Zone 2: Concise single-line navigation links */}
-          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-medium">
+          {/* Primary action for permanents OR Read-only indicator for substitutes */}
+          <div className="flex items-center shrink-0">
+            {isReadOnly ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap">
+                <Eye className="w-3.5 h-3.5 text-slate-500" />
+                Accès lecteur
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  const focused = nurses.find((n) => n.id === focusedNurseId);
+                  setRepModalRequesterId(
+                    focused?.contractType === 'permanent' ? focused.id : undefined
+                  );
+                  setRepModalDate(undefined);
+                  setRepModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <CalendarPlus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Déclarer un remplacement</span>
+                <span className="sm:hidden">Remplacement</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Highlighted Navigation Bar below wordmark */}
+        <div className="bg-sky-900 border-t border-b border-sky-950/20">
+          <nav
+            aria-label="Navigation principale"
+            className="max-w-[1440px] mx-auto px-2 sm:px-6 lg:px-8 py-1.5 grid grid-cols-4 sm:flex sm:items-center sm:gap-2 text-xs sm:text-sm font-medium"
+          >
             {(
               [
-                { id: 'mensuel', label: 'Mensuel' },
-                { id: 'annuel', label: 'Annuel' },
-                { id: 'equipe', label: `Équipe (${nurses.length || 6})` },
+                { id: 'mensuel', label: 'Mensuel', shortLabel: 'Mensuel' },
+                { id: 'annuel', label: 'Annuel', shortLabel: 'Annuel' },
+                { id: 'equipe', label: `Équipe (${nurses.length || 6})`, shortLabel: `Équipe (${nurses.length || 6})` },
                 {
                   id: 'remplacements',
                   label:
                     pendingReplacementsCount > 0
                       ? `Remplacements (${pendingReplacementsCount})`
                       : 'Remplacements',
+                  shortLabel:
+                    pendingReplacementsCount > 0
+                      ? `Rempl. (${pendingReplacementsCount})`
+                      : 'Rempl.',
                 },
               ] as const
             ).map((item) => {
@@ -238,47 +402,35 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2 sm:px-3.5 py-2 rounded-lg text-center transition-colors whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'border-slate-900 text-slate-900 font-semibold'
-                      : 'border-transparent text-slate-500 hover:text-slate-900'
+                      ? 'bg-white text-sky-950 font-semibold shadow-sm'
+                      : 'text-sky-100 hover:bg-sky-800 hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  <span className="sm:hidden">{item.shortLabel}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
                 </button>
               );
             })}
           </nav>
-
-          {/* Zone 3: Single primary action */}
-          <div className="flex items-center shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setRepModalRequesterId(focusedNurseId !== 'all' ? focusedNurseId : undefined);
-                setRepModalDate(undefined);
-                setRepModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <CalendarPlus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Demander remplacement</span>
-              <span className="sm:hidden">Remplacement</span>
-            </button>
-          </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-4 sm:space-y-5">
         {/* Contextual Workspace Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1 no-print">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span className="font-semibold text-slate-800">
-              {cabinet?.name || 'Cabinet Infirmier'}
+              {cabinet?.name || 'Cabinet Marzy'}
             </span>
             <span aria-hidden="true">·</span>
-            <span>Roulement 28 jours (4 permanents, 2 remplaçants)</span>
+            <span>
+              {memberRole === 'reader'
+                ? 'Profil : Remplaçant (Lecteur uniquement)'
+                : 'Roulement 28 jours'}
+            </span>
             {pendingReplacementsCount > 0 && (
               <>
                 <span aria-hidden="true">·</span>
@@ -293,8 +445,36 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
             )}
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-500">
-            <span className="truncate max-w-[220px]">{user.email}</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            {memberRole !== 'reader' && substitutes.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 text-slate-600">
+                <span>Mode :</span>
+                <select
+                  value={viewerProfile}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setViewerProfile(next);
+                    if (next !== 'permanent_editor') {
+                      setFocusedNurseId(next);
+                    }
+                  }}
+                  className="px-2 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-md cursor-pointer"
+                >
+                  <option value="permanent_editor">Permanents (Édition)</option>
+                  {substitutes.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.firstName} (Lecteur uniquement)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {memberRole === 'reader' && linkedNurseId && (
+              <span className="text-sky-800 font-medium">
+                {nurses.find((n) => n.id === linkedNurseId)?.firstName || 'Remplaçant'}
+              </span>
+            )}
+            <span className="truncate max-w-[200px]">{user.email}</span>
             <button
               type="button"
               onClick={onLockApp}
@@ -329,6 +509,7 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
                 nurses={nurses}
                 overrides={overrides}
                 replacements={replacements}
+                isReadOnly={isReadOnly}
                 onChangeYear={setSelectedYear}
                 onChangeMonth={setSelectedMonth}
                 onChangeFocusedNurse={setFocusedNurseId}
@@ -359,11 +540,16 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
                 nurses={nurses}
                 overrides={overrides}
                 replacements={replacements}
+                isReadOnly={isReadOnly}
+                canManageAccess={!isReadOnly}
+                members={members}
+                invites={invites}
                 onUpdateProfile={(nurseId, profile, privateContact) =>
                   updateNurseProfile(cabinet.id, nurseId, profile, privateContact)
                 }
                 onUpdateCabinet={(updates) => updateCabinetSettings(cabinet.id, updates)}
                 onOpenReplacementModal={(nurseId) => {
+                  if (isReadOnly) return;
                   setRepModalRequesterId(nurseId);
                   setRepModalDate(undefined);
                   setRepModalOpen(true);
@@ -372,16 +558,30 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
                   acceptReplacementRequest(cabinet.id, req.id, repNurse.id, repNurse.firstName)
                 }
                 onCancelReplacement={(reqId) => cancelReplacementRequest(cabinet.id, reqId)}
+                onCreateInvite={(input) =>
+                  createCabinetInvite({
+                    cabinetId: cabinet.id,
+                    cabinetName: cabinet.name,
+                    ...input,
+                  })
+                }
+                onRevokeInvite={(inviteId) => revokeCabinetInvite(inviteId)}
+                onRemoveMember={(memberUid, inviteId) =>
+                  removeCabinetMember(cabinet.id, memberUid, inviteId)
+                }
               />
             )}
 
             {activeTab === 'remplacements' && (
               <ReplacementsHub
+                cabinetName={cabinet.name}
                 nurses={nurses}
                 overrides={overrides}
                 replacements={replacements}
                 cycleAnchorDate={cabinet.cycleAnchorDate}
+                isReadOnly={isReadOnly}
                 onNewRequest={() => {
+                  if (isReadOnly) return;
                   setRepModalRequesterId(undefined);
                   setRepModalDate(undefined);
                   setRepModalOpen(true);
@@ -410,38 +610,40 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
       {/* Modals & Drawers */}
       {cabinet && (
         <>
-          <ReplacementModal
-            isOpen={repModalOpen}
-            onClose={() => setRepModalOpen(false)}
-            nurses={nurses}
-            overrides={overrides}
-            replacements={replacements}
-            cycleAnchorDate={cabinet.cycleAnchorDate}
-            initialRequesterId={repModalRequesterId}
-            initialStartDate={
-              repModalDate ||
-              `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-01`
-            }
-            initialEndDate={
-              repModalDate ||
-              `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-01`
-            }
-            onSubmit={async ({ customReplacementName, ...payload }) => {
-              let finalReplacementName = payload.replacementName;
-              if (payload.replacementNurseId && customReplacementName?.trim()) {
-                const updated = await renameSubstituteQuick(
-                  cabinet.id,
-                  payload.replacementNurseId,
-                  customReplacementName
-                );
-                if (updated) finalReplacementName = updated;
+          {!isReadOnly && (
+            <ReplacementModal
+              isOpen={repModalOpen}
+              onClose={() => setRepModalOpen(false)}
+              nurses={nurses}
+              overrides={overrides}
+              replacements={replacements}
+              cycleAnchorDate={cabinet.cycleAnchorDate}
+              initialRequesterId={repModalRequesterId}
+              initialStartDate={
+                repModalDate ||
+                `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-01`
               }
-              await createReplacementRequest(cabinet.id, {
-                ...payload,
-                replacementName: finalReplacementName,
-              });
-            }}
-          />
+              initialEndDate={
+                repModalDate ||
+                `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-01`
+              }
+              onSubmit={async ({ customReplacementName, ...payload }) => {
+                let finalReplacementName = payload.replacementName;
+                if (payload.replacementNurseId && customReplacementName?.trim()) {
+                  const updated = await renameSubstituteQuick(
+                    cabinet.id,
+                    payload.replacementNurseId,
+                    customReplacementName
+                  );
+                  if (updated) finalReplacementName = updated;
+                }
+                await createReplacementRequest(cabinet.id, {
+                  ...payload,
+                  replacementName: finalReplacementName,
+                });
+              }}
+            />
+          )}
 
           <CellInspectorDrawer
             cell={inspectedCell?.cell ?? null}
@@ -451,8 +653,11 @@ function PlanningApp({ onLockApp }: { onLockApp: () => void }) {
             overrides={overrides}
             replacements={replacements}
             cycleAnchorDate={cabinet.cycleAnchorDate}
+            cabinetName={cabinet.name}
+            isReadOnly={isReadOnly}
             onClose={() => setInspectedCell(null)}
             onRequestReplacement={(nurseId, date) => {
+              if (isReadOnly) return;
               setRepModalRequesterId(nurseId);
               setRepModalDate(date);
               setRepModalOpen(true);
